@@ -87,11 +87,12 @@ class Snowflake(Dialect):
 
         TIMESTAMPS = parser.Parser.TIMESTAMPS.copy() - {TokenType.TIME}
 
-        RANGE_PARSERS = {
-            **parser.Parser.RANGE_PARSERS,
-            TokenType.LIKE_ANY: binary_range_parser(exp.LikeAny),
-            TokenType.ILIKE_ANY: binary_range_parser(exp.ILikeAny),
-        }
+        _RANGE_PARSERS = {**parser.Parser.RANGE_PARSERS}
+        if hasattr(TokenType, "LIKE_ANY"):
+            _RANGE_PARSERS[TokenType.LIKE_ANY] = binary_range_parser(exp.LikeAny)
+        if hasattr(TokenType, "ILIKE_ANY"):
+            _RANGE_PARSERS[TokenType.ILIKE_ANY] = binary_range_parser(exp.ILikeAny)
+        RANGE_PARSERS = _RANGE_PARSERS
 
         ALTER_PARSERS = {
             **parser.Parser.ALTER_PARSERS,
@@ -158,8 +159,6 @@ class Snowflake(Dialect):
             "CHAR VARYING": TokenType.VARCHAR,
             "CHARACTER VARYING": TokenType.VARCHAR,
             "EXCLUDE": TokenType.EXCEPT,
-            "ILIKE ANY": TokenType.ILIKE_ANY,
-            "LIKE ANY": TokenType.LIKE_ANY,
             "MATCH_RECOGNIZE": TokenType.MATCH_RECOGNIZE,
             "MINUS": TokenType.EXCEPT,
             "NCHAR VARYING": TokenType.VARCHAR,
@@ -172,6 +171,10 @@ class Snowflake(Dialect):
             "TIMESTAMPNTZ": TokenType.TIMESTAMP,
             "TOP": TokenType.TOP,
         }
+        if hasattr(TokenType, "ILIKE_ANY"):
+            KEYWORDS["ILIKE ANY"] = TokenType.ILIKE_ANY
+        if hasattr(TokenType, "LIKE_ANY"):
+            KEYWORDS["LIKE ANY"] = TokenType.LIKE_ANY
 
         SINGLE_TOKENS = {
             **tokens.Tokenizer.SINGLE_TOKENS,
@@ -193,6 +196,8 @@ class Snowflake(Dialect):
         TRANSFORMS = {
             **generator.Generator.TRANSFORMS,
             exp.Array: inline_array_sql,
+            exp.Explode: lambda self, e: self.unnest_sql(e),
+            exp.Unnest: lambda self, e: self.unnest_sql(e),
             exp.ArrayConcat: rename_func("ARRAY_CAT"),
             exp.ArrayJoin: rename_func("ARRAY_TO_STRING"),
             exp.AtTimeZone: lambda self, e: self.func(
@@ -215,7 +220,7 @@ class Snowflake(Dialect):
             exp.Min: min_or_least,
             exp.PartitionedByProperty: lambda self, e: f"PARTITION BY {self.sql(e, 'this')}",
             exp.RegexpILike: _regexpilike_sql,
-            exp.Select: transforms.preprocess([transforms.eliminate_distinct_on]),
+            exp.Select: transforms.preprocess([snowflake_unnest_select, transforms.eliminate_distinct_on]),
             exp.StarMap: rename_func("OBJECT_CONSTRUCT"),
             exp.StartsWith: rename_func("STARTSWITH"),
             exp.StrPosition: lambda self, e: self.func(
@@ -312,3 +317,9 @@ class Snowflake(Dialect):
             increment = expression.args.get("increment")
             increment = f" INCREMENT {increment}" if increment else ""
             return f"AUTOINCREMENT{start}{increment}"
+
+        def unnest_sql(self, expression: exp.Expression) -> str:
+            args_sql = self.expressions(expression, flat=True)
+            if not args_sql:
+                args_sql = self.sql(expression, "this")
+            return f"TABLE(FLATTEN(INPUT => {args_sql}))"

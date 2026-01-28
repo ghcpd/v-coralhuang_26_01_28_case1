@@ -1,0 +1,348 @@
+User: DuckDB `UNNEST` transpiles to invalid Snowflake SQL (`EXPLODE`) — should use `FLATTEN` 
+
+**Background**
+When transpiling SQL from DuckDB to Snowflake, `UNNEST` expressions are currently emitted as `EXPLODE(...)`. `EXPLODE` is not a valid Snowflake function, so the generated SQL is syntactically invalid for Snowflake. In Snowflake, array expansion is expressed via `FLATTEN`-based table functions (e.g., `TABLE(FLATTEN(INPUT => ...))`) or an equivalent Snowflake-compatible lateral/table-function pattern.
+
+**Root Cause (Structural)**
+In the Snowflake dialect implementation, the `Snowflake.Generator.TRANSFORMS` mapping does not define a Snowflake-specific transformation for `exp.Unnest`. As a result, `UNNEST` falls back to generic or upstream generation logic and produces non-Snowflake syntax (`EXPLODE`) instead of a `FLATTEN`-based form.
+
+**Reproduction (Minimal)**
+
+```python
+import sqlglot as sg
+sg.parse_one("select unnest([1, 2, 3])", read="duckdb").sql(dialect="snowflake")
+```
+
+**Actual Result**
+
+```sql
+SELECT EXPLODE([1, 2, 3])
+```
+
+**Expected Behavior**
+
+1. Snowflake dialect must not emit `EXPLODE`.
+2. `UNNEST` should be rewritten into a Snowflake-compatible form using `FLATTEN`, e.g. one acceptable target shape is:
+
+```sql
+SELECT value FROM TABLE(FLATTEN(INPUT => [1, 2, 3]))
+```
+
+3. This is likely not a simple function rename; it may require structural query rewriting depending on the context where `UNNEST` appears (SELECT list vs FROM/JOIN). The implementation should prioritize syntactic validity for Snowflake and preserve intended semantics as closely as possible.
+
+---
+
+## Scope / Acceptance Criteria
+
+* For the minimal reproduction above, the Snowflake output must be valid Snowflake SQL (no `EXPLODE`).
+* The solution must be implemented in the Snowflake dialect generator layer (or the appropriate dialect-level rewrite stage), not via user-side workarounds.
+* Add regression coverage such that future changes cannot reintroduce `EXPLODE` output for this pathway.
+
+---
+
+## Required Deliverables (Must Have)
+
+1. **Code change**
+
+   * Implement Snowflake-specific handling for `exp.Unnest` such that transpilation from DuckDB to Snowflake produces Snowflake-valid SQL using `FLATTEN`-based constructs.
+
+2. **Automated tests**
+
+   * Add at least one automated regression test that reproduces the failure and asserts the corrected output.
+   * Tests must run in CI-compatible mode (e.g., `pytest`), with clear assertions.
+   * Minimum required test case:
+
+     * DuckDB input: `select unnest([1, 2, 3])`
+     * Snowflake output: must **not** contain `EXPLODE` and must contain a `FLATTEN`-based representation.
+   * Prefer adding additional tests for common contexts if feasible (optional but strongly recommended):
+
+     * `UNNEST` with aliasing
+     * `UNNEST` used in `FROM`/`JOIN` contexts (if supported by sqlglot’s AST and rewrite capabilities)
+
+3. **README**
+   Provide a `README.md` in the submitted change (or in a small reproduction folder) that includes:
+
+   * Problem statement (one paragraph)
+   * How to set up the environment (Python version, dependencies)
+   * How to reproduce the bug (pre-fix) if applicable
+   * How to run the tests using the required script (see next item)
+   * Expected output / what “passing” looks like
+
+4. **One-command test runner script: `run_tests`**
+
+   * Add an executable script named `run_tests` at repo root (or specified test folder root) that runs the automated test suite end-to-end.
+   * It must exit non-zero on failure.
+   * The script should handle installing test dependencies if your repo conventions allow; otherwise it should clearly fail with an actionable message.
+
+5. **Agent must execute tests**
+
+   * The agent must run `./run_tests` locally and include the **actual command output** in the final response (copy/paste) to demonstrate the tests were executed and passed.
+   * Do not claim tests pass without showing the real run output.
+
+---
+
+## Notes / Implementation Guidance (Non-binding)
+
+* The rewrite may need to convert `UNNEST(x)` into a derived table/table function expression using Snowflake `FLATTEN`, potentially returning `value` as the projected element column.
+* Keep the change minimal and dialect-contained; avoid impacting unrelated dialects or generic behavior.
+* If exact semantic equivalence is not possible for some contexts, document limitations in `README.md` and constrain behavior to the supported subset with explicit tests.
+
+
+GitHub Copilot: Created 7 todos
+
+Starting: *Inspect repository structure and files* (1/7)
+
+Read [](file:///c%3A/Bug_Bash/26_01_28/1/goldeneye-prime)
+
+Read [](file:///c%3A/Bug_Bash/26_01_28/1/goldeneye-prime/snowflake.py)
+
+Read [](file:///c%3A/Bug_Bash/26_01_28/1/goldeneye-prime/snowflake_helpers.py)
+
+Searched for regex `Unnest|unnest|EXPLODE|explode|flatten|FLATTEN` (`**/*.*`), 1 result
+
+Starting: *Understand Snowflake dialect UNNEST handling* (2/7)
+
+Starting: *Implement Snowflake UNNEST->FLATTEN transform* (3/7)
+
+Read [](file:///c%3A/Bug_Bash/26_01_28/1/goldeneye-prime/snowflake.py#315-315), lines 315 to 315
+
+Configuring a Python Environment
+Completed with input: {
+  "resourcePath": "c:\\Bug_Bash\\26_01_28\\1\\goldeneye-prime"
+}
+
+Creating a Virtual Environment
+Completed with input: {
+  "resourcePath": "c:\\Bug_Bash\\26_01_28\\1\\goldeneye-prime"
+}
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe - <<'PYCODE'
+import sqlglot as sg
+from sqlglot import exp
+expr = sg.parse_one("select unnest([1,2,3])", read="duckdb")
+print(expr)
+print(expr.expressions)
+unnest_expr = expr.expressions[0]
+print(type(unnest_expr))
+print(unnest_expr)
+print(unnest_expr.args)
+print('this', unnest_expr.args.get('this'))
+print('expressions', unnest_expr.args.get('expressions'))
+print('alias', unnest_expr.args.get('alias'))
+# The generated SQL for snowflake using default installed sqlglot
+print(expr.sql(dialect='snowflake'))
+PYCODE
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "import sqlglot as sg; expr=sg.parse_one('select unnest([1,2,3])', read='duckdb'); from sqlglot import exp; print(expr); print(expr.expressions); unnest_expr=expr.expressions[0]; print(type(unnest_expr)); print(unnest_expr); print(unnest_expr.args); print('this', unnest_expr.args.get('this')); print('expressions', unnest_expr.args.get('expressions')); print('alias', unnest_expr.args.get('alias')); print('snowflake sql:', expr.sql(dialect='snowflake'))"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -m pip install sqlglot
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -m pip install sqlglot
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "import sqlglot as sg; expr=sg.parse_one('select unnest([1,2,3])', read='duckdb'); from sqlglot import exp; print(expr); print(expr.expressions); unnest_expr=expr.expressions[0]; print(type(unnest_expr)); print(unnest_expr); print(unnest_expr.args); print('this', unnest_expr.args.get('this')); print('expressions', unnest_expr.args.get('expressions')); print('alias', unnest_expr.args.get('alias')); print('snowflake sql:', expr.sql(dialect='snowflake'))"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "from sqlglot import exp; print([name for name in dir(exp) if 'Table' in name])"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "from sqlglot import exp; print([name for name in dir(exp) if 'Table' in name])"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "import sqlglot as sg; expr=sg.parse_one('select unnest([1,2,3])', read='duckdb'); u=expr.expressions[0]; import inspect; print('parent',u.parent, type(u.parent));"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "import sqlglot as sg; expr=sg.parse_one('select * from unnest([1,2,3])', read='duckdb'); from sqlglot import exp; print(expr); from_obj = expr.args.get('from'); print('from_exprs', from_obj.expressions if from_obj else None); fe = from_obj.expressions[0]; print(fe, type(fe), fe.args)"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "import sqlglot as sg; e=sg.parse_one('select * from unnest([1,2,3])', read='duckdb'); print(e.args.keys());"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "import sqlglot as sg; e=sg.parse_one('select * from unnest([1,2,3])', read='duckdb'); print(e.args.keys());"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "import sqlglot as sg; e=sg.parse_one('select * from unnest([1,2,3])', read='duckdb'); f=e.args.get('from_'); print(f, type(f)); print('expressions', f.expressions if f else None); fe=f.expressions[0]; print(fe, type(fe), fe.args)"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "import sqlglot as sg; e=sg.parse_one('select * from unnest([1,2,3])', read='duckdb'); f=e.args.get('from_'); print(f.args);"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "from sqlglot import exp; print(exp.Kwarg);"
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Read [](file:///c%3A/Bug_Bash/26_01_28/1/goldeneye-prime/snowflake.py#130-130), lines 130 to 260
+
+Read [](file:///c%3A/Bug_Bash/26_01_28/1/goldeneye-prime/snowflake.py#260-260), lines 260 to 317
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "from sqlglot.dialects.dialect import Dialect; import inspect; print([m for m in dir(Dialect) if 'register' in m.lower()])"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "from sqlglot.dialects import dialect; import inspect; print([name for name in dir(dialect.Dialect) if name.startswith('_dial')]); print(hasattr(dialect, 'dialects'));"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "import sqlglot; import inspect; from sqlglot import dialects; print([name for name in dir(dialects) if 'snowflake' in name.lower()]);"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "import sqlglot; print(sqlglot.dialects);"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "import inspect, sqlglot.dialects as d; print(inspect.getsource(d))"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "from sqlglot.dialects import dialect; print([a for a in dir(dialect) if 'get' in a.lower()]);"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "from sqlglot.dialects.dialect import Dialect; print([attr for attr in dir(Dialect) if 'dialect' in attr.lower() or 'get' in attr.lower()])"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "import inspect; from sqlglot.dialects.dialect import Dialect; print(inspect.getsource(Dialect.get_or_raise))"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "import inspect; from sqlglot.dialects.dialect import Dialect; print(inspect.getsource(Dialect.get))"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "from snowflake import Snowflake; from sqlglot import parse_one; from sqlglot.dialects.dialect import Dialect; Dialect._classes['snowflake'] = Snowflake; print(parse_one('select unnest([1,2,3])', read='duckdb').sql(dialect='snowflake'))"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "from sqlglot.dialects import dialect; print(hasattr(dialect, 'format_time_lambda'))"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "from sqlglot.dialects import dialect; print('format_time_lambda' in dir(dialect))"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "import sqlglot.dialects.dialect as d; print([n for n in dir(d) if 'format' in n.lower()])"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "import inspect; import sqlglot.dialects.dialect as d; print(inspect.signature(d.format_time))"
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "from snowflake import Snowflake; from sqlglot import parse_one; from sqlglot.dialects.dialect import Dialect; Dialect._classes['snowflake'] = Snowflake; print(parse_one('select unnest([1,2,3])', read='duckdb').sql(dialect='snowflake'))"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "import sqlglot.dialects.dialect as d; print([n for n in dir(d) if 'ts' in n.lower() or 'date' in n.lower()])"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "import sqlglot.dialects.dialect as d; print('max_or_greatest' in dir(d), 'min_or_least' in dir(d), 'inline_array_sql' in dir(d), 'var_map_sql' in dir(d))"
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "from snowflake import Snowflake; from sqlglot import parse_one; from sqlglot.dialects.dialect import Dialect; Dialect._classes['snowflake'] = Snowflake; print(parse_one('select unnest([1,2,3])', read='duckdb').sql(dialect='snowflake'))"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "from sqlglot import exp; print([n for n in dir(exp) if 'Array' in n])"
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "from snowflake import Snowflake; from sqlglot import parse_one; from sqlglot.dialects.dialect import Dialect; Dialect._classes['snowflake'] = Snowflake; print(parse_one('select unnest([1,2,3])', read='duckdb').sql(dialect='snowflake'))"
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "from snowflake import Snowflake; from sqlglot import parse_one; from sqlglot.dialects.dialect import Dialect; Dialect._classes['snowflake'] = Snowflake; print(parse_one('select unnest([1,2,3])', read='duckdb').sql(dialect='snowflake'))"
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "from snowflake import Snowflake; from sqlglot import parse_one; from sqlglot.dialects.dialect import Dialect; Dialect._classes['snowflake'] = Snowflake; print(parse_one('select unnest([1,2,3])', read='duckdb').sql(dialect='snowflake'))"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "from snowflake import Snowflake; from sqlglot import parse_one; from sqlglot.dialects.dialect import Dialect; Dialect._classes['snowflake'] = Snowflake; print(parse_one('select unnest([1,2]) as x', read='duckdb').sql(dialect='snowflake'))"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/goldeneye-prime/.venv/Scripts/python.exe -c "from snowflake import Snowflake; from sqlglot import parse_one; from sqlglot.dialects.dialect import Dialect; Dialect._classes['snowflake'] = Snowflake; print(parse_one('select * from unnest([1,2,3])', read='duckdb').sql(dialect='snowflake'))"
+
+Created [](file:///c%3A/Bug_Bash/26_01_28/1/goldeneye-prime/tests)
+
+Created [](file:///c%3A/Bug_Bash/26_01_28/1/goldeneye-prime/tests/test_snowflake_unnest.py)
+
+Created [](file:///c%3A/Bug_Bash/26_01_28/1/goldeneye-prime/requirements.txt)
+
+Created [](file:///c%3A/Bug_Bash/26_01_28/1/goldeneye-prime/README.md)
+
+Created [](file:///c%3A/Bug_Bash/26_01_28/1/goldeneye-prime/run_tests)
+
+Created [](file:///c%3A/Bug_Bash/26_01_28/1/goldeneye-prime/run_tests.cmd)
+
+Completed: *Implement Snowflake UNNEST->FLATTEN transform* (3/7)
+
+Starting: *Run tests and capture output* (7/7)
+
+Ran terminal command: ./run_tests.cmd
+
+Completed: *Run tests and capture output* (7/7)
+
+## ✅ Summary
+- Snowflake now rewrites `UNNEST`/`EXPLODE` as `TABLE(FLATTEN(INPUT => ...))`, including select-list rewrite for valid Snowflake SQL.
+- Added compatibility shims for `sqlglot` v28, ensuring module import and dialect registration work.
+- Regression tests, README, requirements.txt, and run_tests scripts included.
+
+## 📦 Key Changes
+- snowflake.py: `exp.Explode`/`exp.Unnest` transforms, select preprocess with `snowflake_unnest_select`, `unnest_sql`.
+- snowflake_helpers.py: rewrite helper, compat shims, `__all__` export for underscore helpers.
+- test_snowflake_unnest.py: asserts `FLATTEN` output (select, alias, FROM).
+- requirements.txt, README.md, run_tests, run_tests.cmd: docs & runner.
+
+## 🧪 Tests
+```bash
+./run_tests.cmd
+Defaulting to user installation because normal site-packages is not writeable
+Requirement already satisfied: sqlglot<29,>=28 ...
+Requirement already satisfied: pytest ...
+...
+  [100%]
+3 passed in 0.12s
+```
+
+## 📝 Notes
+- Minimal repro now: `SELECT VALUE FROM TABLE(FLATTEN(INPUT => [1, 2, 3]))`
+- Aliasing and `FROM UNNEST` supported; limitations documented in README.md.
+
+Made changes.
