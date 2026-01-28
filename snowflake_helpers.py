@@ -7,20 +7,93 @@ from sqlglot.dialects.dialect import (
     Dialect,
     date_trunc_to_time,
     datestrtodate_sql,
-    format_time_lambda,
     inline_array_sql,
     max_or_greatest,
     min_or_least,
     rename_func,
     timestamptrunc_sql,
     timestrtotime_sql,
-    ts_or_ds_to_date_sql,
+    ts_or_ds_add_cast,
     var_map_sql,
 )
 from sqlglot.expressions import Literal
 from sqlglot.helper import seq_get
 from sqlglot.parser import binary_range_parser
 from sqlglot.tokens import TokenType
+
+__all__ = [
+    "Dialect",
+    "date_trunc_to_time",
+    "datestrtodate_sql",
+    "inline_array_sql",
+    "max_or_greatest",
+    "min_or_least",
+    "rename_func",
+    "timestamptrunc_sql",
+    "timestrtotime_sql",
+    "ts_or_ds_add_cast",
+    "var_map_sql",
+    "exp",
+    "generator",
+    "parser",
+    "tokens",
+    "transforms",
+    "Literal",
+    "seq_get",
+    "binary_range_parser",
+    "TokenType",
+    "format_time_lambda",
+    "ts_or_ds_to_date_sql",
+    "_check_int",
+    "_parse_to_timestamp",
+    "_parse_object_construct",
+    "_parse_datediff",
+    "_unix_to_time_sql",
+    "_parse_date_part",
+    "_div0_to_if",
+    "_zeroifnull_to_if",
+    "_nullifzero_to_if",
+    "_datatype_sql",
+    "_regexpilike_sql",
+    "_parse_convert_timezone",
+    "_parse_regexp_replace",
+    "_show_parser",
+    "explode_projection_to_unnest_simple",
+]
+
+
+def format_time_lambda(expr_type: t.Type[exp.Expression], dialect: str = "snowflake", default: bool = False):
+    """
+    Minimal stand-in for sqlglot.dialects.dialect.format_time_lambda for compatibility.
+
+    Returns a callable that builds `expr_type` from argument lists, optionally applying a default format
+    when `default=True` and only a single arg is present.
+    """
+
+    def _builder(args: t.List[exp.Expression]) -> exp.Expression:
+        if default and len(args) == 1:
+            # Provide a Snowflake-style default format if not supplied
+            default_format = exp.Literal.string("YYYY-MM-DD HH24:MI:SS")
+            return expr_type.from_arg_list([args[0], default_format])
+        return expr_type.from_arg_list(args)
+
+    return _builder
+
+
+def ts_or_ds_to_date_sql(dialect: str):
+    """
+    Minimal Snowflake-compatible TO_DATE generator for TsOrDsToDate expressions.
+    """
+
+    def _to_date(self: "Snowflake.Generator", expression: exp.TsOrDsToDate) -> str:
+        fmt = expression.args.get("format")
+        func_name = "TRY_TO_DATE" if expression.args.get("safe") else "TO_DATE"
+        args = [expression.this]
+        if fmt:
+            args.append(fmt)
+        return self.func(func_name, *args)
+
+    return _to_date
 
 
 def _check_int(s: str) -> bool:
@@ -188,6 +261,45 @@ def _parse_regexp_replace(args: t.List) -> exp.RegexpReplace:
         regexp_replace.set("replacement", exp.Literal.string(""))
 
     return regexp_replace
+
+
+def explode_projection_to_unnest_simple(expression: exp.Expression) -> exp.Expression:
+    """
+    Minimal transform: move EXPLODE/UNNEST projections into FROM .. TABLE(FLATTEN(..)) for Snowflake.
+    This prioritizes syntactic validity over exhaustive posexplode semantics.
+    """
+
+    if not isinstance(expression, exp.Select):
+        return expression
+
+    from_exists = bool(expression.args.get("from_"))
+
+    for select_expr in list(expression.expressions):
+        explode = select_expr.find((exp.Explode, exp.Unnest)) if hasattr(select_expr, "find") else None
+        if not explode:
+            continue
+
+        # Preserve explicit alias if provided on the select item
+        alias_identifier = None
+        if isinstance(select_expr, exp.Alias):
+            alias_identifier = select_expr.args.get("alias")
+        elif isinstance(select_expr, exp.Aliases):
+            alias_identifier = select_expr.aliases[0] if select_expr.aliases else None
+
+        unnest_arg = explode.this if isinstance(explode, exp.Explode) else explode.expressions[0]
+        unnest = exp.Unnest(expressions=[unnest_arg.copy()])
+
+        value_col = exp.column("value")
+        replacement = exp.alias_(value_col, alias_identifier) if alias_identifier else value_col
+        select_expr.replace(replacement)
+
+        if from_exists:
+            expression.join(unnest, join_type="CROSS", copy=False)
+        else:
+            expression.from_(unnest, copy=False)
+            from_exists = True
+
+    return expression
 
 
 def _show_parser(*args: t.Any, **kwargs: t.Any) -> t.Callable[[Snowflake.Parser], exp.Show]:

@@ -1,0 +1,372 @@
+User: DuckDB `UNNEST` transpiles to invalid Snowflake SQL (`EXPLODE`) — should use `FLATTEN` 
+
+**Background**
+When transpiling SQL from DuckDB to Snowflake, `UNNEST` expressions are currently emitted as `EXPLODE(...)`. `EXPLODE` is not a valid Snowflake function, so the generated SQL is syntactically invalid for Snowflake. In Snowflake, array expansion is expressed via `FLATTEN`-based table functions (e.g., `TABLE(FLATTEN(INPUT => ...))`) or an equivalent Snowflake-compatible lateral/table-function pattern.
+
+**Root Cause (Structural)**
+In the Snowflake dialect implementation, the `Snowflake.Generator.TRANSFORMS` mapping does not define a Snowflake-specific transformation for `exp.Unnest`. As a result, `UNNEST` falls back to generic or upstream generation logic and produces non-Snowflake syntax (`EXPLODE`) instead of a `FLATTEN`-based form.
+
+**Reproduction (Minimal)**
+
+```python
+import sqlglot as sg
+sg.parse_one("select unnest([1, 2, 3])", read="duckdb").sql(dialect="snowflake")
+```
+
+**Actual Result**
+
+```sql
+SELECT EXPLODE([1, 2, 3])
+```
+
+**Expected Behavior**
+
+1. Snowflake dialect must not emit `EXPLODE`.
+2. `UNNEST` should be rewritten into a Snowflake-compatible form using `FLATTEN`, e.g. one acceptable target shape is:
+
+```sql
+SELECT value FROM TABLE(FLATTEN(INPUT => [1, 2, 3]))
+```
+
+3. This is likely not a simple function rename; it may require structural query rewriting depending on the context where `UNNEST` appears (SELECT list vs FROM/JOIN). The implementation should prioritize syntactic validity for Snowflake and preserve intended semantics as closely as possible.
+
+---
+
+## Scope / Acceptance Criteria
+
+* For the minimal reproduction above, the Snowflake output must be valid Snowflake SQL (no `EXPLODE`).
+* The solution must be implemented in the Snowflake dialect generator layer (or the appropriate dialect-level rewrite stage), not via user-side workarounds.
+* Add regression coverage such that future changes cannot reintroduce `EXPLODE` output for this pathway.
+
+---
+
+## Required Deliverables (Must Have)
+
+1. **Code change**
+
+   * Implement Snowflake-specific handling for `exp.Unnest` such that transpilation from DuckDB to Snowflake produces Snowflake-valid SQL using `FLATTEN`-based constructs.
+
+2. **Automated tests**
+
+   * Add at least one automated regression test that reproduces the failure and asserts the corrected output.
+   * Tests must run in CI-compatible mode (e.g., `pytest`), with clear assertions.
+   * Minimum required test case:
+
+     * DuckDB input: `select unnest([1, 2, 3])`
+     * Snowflake output: must **not** contain `EXPLODE` and must contain a `FLATTEN`-based representation.
+   * Prefer adding additional tests for common contexts if feasible (optional but strongly recommended):
+
+     * `UNNEST` with aliasing
+     * `UNNEST` used in `FROM`/`JOIN` contexts (if supported by sqlglot’s AST and rewrite capabilities)
+
+3. **README**
+   Provide a `README.md` in the submitted change (or in a small reproduction folder) that includes:
+
+   * Problem statement (one paragraph)
+   * How to set up the environment (Python version, dependencies)
+   * How to reproduce the bug (pre-fix) if applicable
+   * How to run the tests using the required script (see next item)
+   * Expected output / what “passing” looks like
+
+4. **One-command test runner script: `run_tests`**
+
+   * Add an executable script named `run_tests` at repo root (or specified test folder root) that runs the automated test suite end-to-end.
+   * It must exit non-zero on failure.
+   * The script should handle installing test dependencies if your repo conventions allow; otherwise it should clearly fail with an actionable message.
+
+5. **Agent must execute tests**
+
+   * The agent must run `./run_tests` locally and include the **actual command output** in the final response (copy/paste) to demonstrate the tests were executed and passed.
+   * Do not claim tests pass without showing the real run output.
+
+---
+
+## Notes / Implementation Guidance (Non-binding)
+
+* The rewrite may need to convert `UNNEST(x)` into a derived table/table function expression using Snowflake `FLATTEN`, potentially returning `value` as the projected element column.
+* Keep the change minimal and dialect-contained; avoid impacting unrelated dialects or generic behavior.
+* If exact semantic equivalence is not possible for some contexts, document limitations in `README.md` and constrain behavior to the supported subset with explicit tests.
+
+
+GitHub Copilot: Read [](file:///c%3A/Bug_Bash/26_01_28/1/goldeneye-secondary/snowflake.py)
+
+Read [](file:///c%3A/Bug_Bash/26_01_28/1/goldeneye-secondary/snowflake_helpers.py)
+
+Read [](file:///c%3A/Bug_Bash/26_01_28/1/goldeneye-secondary)
+
+Ran terminal command: python -c "import sqlglot as sg; e=sg.parse_one('select unnest([1,2,3])', read='duckdb'); print(e); print(e.find_all(type(e.unnest('dummy').__class__))); print(e.find('Unnest')); print(repr(e)); print(e.sql()); print(e.sql(dialect='spark')); print(e.sql(dialect='snowflake'))"
+
+Ran terminal command: python -c "import sqlglot as sg; from sqlglot import exp; e=sg.parse_one('select unnest([1,2,3])', read='duckdb'); print('AST:', e); un=e.find(exp.Unnest); print('Unnest:', un); print('un args', un.args); print('SQL snowflake default:', e.sql(dialect='snowflake')); print('SQL generic:', e.sql()); print('Dump repr:', repr(e));"
+
+Ran terminal command: python -c "from sqlglot import exp; import inspect; import re; names=[name for name,cls in exp.__dict__.items() if isinstance(cls,type) and issubclass(cls, exp.Expression)]; print('Unnest' in names); print([n for n in names if 'Unnest' in n or 'Explode' in n or 'Flatten' in n]); print(exp.Explode, getattr(exp,'Unnest',None));"
+
+Ran terminal command: python -c "from sqlglot import exp; import inspect; names=[name for name,cls in exp.__dict__.items() if isinstance(cls,type) and issubclass(cls, exp.Expression)]; print('Unnest in names?', 'Unnest' in names); print([n for n in names if 'Unnest' in n or 'Explode' in n or 'Flatten' in n or 'Inline' in n]); print('Explode class', getattr(exp,'Explode',None)); print('UDTF', getattr(exp,'UDTF',None));"
+
+Ran terminal command: python -c "import sqlglot as sg; from sqlglot import exp; e=sg.parse_one('select unnest([1,2,3])', read='duckdb'); print('Expr type:', type(e.expressions[0])); print('Find Explode', e.find(exp.Explode)); print('Find Unnest', e.find(exp.Unnest)); print('Find Generator', e.find(exp.Generator));"
+
+Ran terminal command: python -c "import sqlglot as sg; from sqlglot import exp; e=sg.parse_one('select * from unnest([1,2])', read='duckdb'); print(e); print(e.sql(dialect='snowflake')); print('From args:', e.args['from']); from_expr=e.args['from']; print('from expressions: ', from_expr.expressions); tf = from_expr.expressions[0]; print('tf', tf, type(tf)); print('tf args', tf.args);"
+
+Ran terminal command: python -c "import sqlglot as sg; e=sg.parse_one('select * from unnest([1,2])', read='duckdb'); print('Args keys:', e.args.keys()); print('Expression tree repr:', e); import pprint; pprint.pp(e.args); from_expr=e.args.get('from'); print('from_expr', from_expr);"
+
+Ran terminal command: python -c "import inspect; import sqlglot.dialects.snowflake as sf; import textwrap; print('Snowflake Generator transforms content:');print(textwrap.dedent('\n'.join(inspect.getsource(sf.Snowflake.Generator).splitlines()[:200])));"
+
+Ran terminal command: python -c "import sqlglot.transforms as tr; print('explode_projection_to_unnest' in dir(tr)); import inspect; import textwrap; print(textwrap.dedent(inspect.getsource(tr.explode_projection_to_unnest)) if hasattr(tr,'explode_projection_to_unnest') else 'n/a');"
+
+Ran terminal command: python -c "import inspect, re; import sqlglot.dialects.snowflake as sf; src=inspect.getsource(sf); import textwrap; lines=src.splitlines(); matches=[i for i,l in enumerate(lines) if 'unnest' in l.lower()]; print(matches[:30]);
+for i in matches[:40]:
+    start=max(0,i-5); end=min(len(lines), i+10); print('---', i); print('\n'.join(lines[start:end]));"
+
+Ran terminal command: python -c "import inspect, re, textwrap; import sqlglot.dialects.snowflake as sf; src=inspect.getsource(sf); import itertools; lines=src.splitlines();
+for i,l in enumerate(lines):
+    if re.search(r'def\s+unnest_sql', l):
+        start=i-5; end=i+80; print('\n'.join(lines[start:end])); break"
+
+Ran terminal command: python -c "from sqlglot.dialects.dialect import Dialect; import inspect; print(Dialect); print([m for m in dir(Dialect) if 'sql' in m or 'generate' in m]);"
+
+Created 6 todos
+
+Read [](file:///c%3A/Bug_Bash/26_01_28/1/goldeneye-secondary/snowflake.py#315-315), lines 315 to 315
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Starting: *Implement generator transforms for UNNEST/EXPLODE* (2/6)
+
+Ran terminal command: python -c "import snowflake as sf; import sqlglot as sg; e=sg.parse_one('select unnest([1,2,3])', read='duckdb'); print('Generated:', e.sql(dialect=sf.Snowflake));"
+
+Ran terminal command: python -c "import sqlglot.dialects.dialect as d; import inspect; print([n for n in dir(d) if 'format' in n.lower()]);"
+
+Ran terminal command: python -c "from sqlglot import exp; print(exp.StrToTime.arg_types);"
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Ran terminal command: python -c "import snowflake as sf; import sqlglot as sg; e=sg.parse_one('select unnest([1,2,3])', read='duckdb'); print('Generated:', e.sql(dialect=sf.Snowflake));"
+
+Ran terminal command: python -c "import sqlglot.dialects.dialect as d; import pprint; pprint.pp([n for n in dir(d) if n.endswith('_sql') or 'time' in n.lower() or 'ts' in n.lower()]);"
+
+Ran terminal command: python -c "import sqlglot.dialects.dialect as d; print(hasattr(d,'rename_func'));"
+
+Ran terminal command: python -c "from sqlglot.dialects.dialect import ts_or_ds_add_cast; import inspect; print(inspect.signature(ts_or_ds_add_cast)); print(ts_or_ds_add_cast.__doc__);"
+
+Ran terminal command: python -c "from sqlglot import exp; print(exp.TsOrDsToDate if hasattr(exp,'TsOrDsToDate') else None);"
+
+Ran terminal command: python -c "from sqlglot import exp; print(exp.TsOrDsToDate.arg_types);"
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Ran terminal command: python -c "import snowflake as sf; print('Loaded Snowflake class ok');"
+
+Ran terminal command: python -c "from sqlglot import exp; print([n for n in dir(exp) if 'Array' in n]);"
+
+Ran terminal command: python -c "from sqlglot import exp; print(hasattr(exp.ArrayToString,'from_arg_list'));"
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Ran terminal command: python -c "import snowflake as sf; print('Loaded Snowflake class ok');"
+
+Ran terminal command: python -c "import snowflake_helpers as sh; print('helpers loaded ok'); print(hasattr(sh,'_parse_convert_timezone'));"
+
+Read [](file:///c%3A/Bug_Bash/26_01_28/1/goldeneye-secondary/snowflake.py#1-1), lines 1 to 60
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Ran terminal command: python -c "import snowflake as sf; print('Loaded Snowflake class ok');"
+
+Ran terminal command: python -c "from sqlglot.tokens import TokenType; print([t for t in TokenType]);"
+
+Ran terminal command: python -c "from sqlglot import exp; print(hasattr(exp,'LikeAny'), hasattr(exp,'ILikeAny'));"
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Ran terminal command: python -c "import snowflake as sf; print('Loaded Snowflake class ok');"
+
+Ran terminal command: python -c "import snowflake as sf; import sqlglot as sg; e=sg.parse_one('select unnest([1,2,3])', read='duckdb'); print('Generated:', e.sql(dialect=sf.Snowflake));"
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Using "Replace String in File"
+
+
+```
+
+```
+
+
+Ran terminal command: python -c "import snowflake as sf; import sqlglot as sg; e=sg.parse_one('select unnest([1,2,3])', read='duckdb'); print('Generated:', e.sql(dialect=sf.Snowflake));"
+
+Ran terminal command: python -c "import snowflake as sf; import sqlglot as sg; 
+print(sg.parse_one('select * from unnest([1,2])', read='duckdb').sql(dialect=sf.Snowflake));
+print(sg.parse_one('select unnest([1,2]) as v', read='duckdb').sql(dialect=sf.Snowflake));"
+
+Ran terminal command: python -c "import snowflake as sf; print('OK');"
+
+Starting: *Add pytest regression tests* (3/6)
+
+Created [](file:///c%3A/Bug_Bash/26_01_28/1/goldeneye-secondary/tests/test_snowflake_unnest.py)
+
+Created [](file:///c%3A/Bug_Bash/26_01_28/1/goldeneye-secondary/run_tests)
+
+Created [](file:///c%3A/Bug_Bash/26_01_28/1/goldeneye-secondary/README.md)
+
+Ran terminal command: python run_tests
+
+Completed: *Add pytest regression tests* (3/6)
+
+## ✅ Summary of Fixes
+- 🔧 **Snowflake `UNNEST` now renders via `FLATTEN`**: Added `unnest_sql` to `Snowflake.Generator` so DuckDB `UNNEST` / `EXPLODE` transpiles to `TABLE(FLATTEN(INPUT => ...))` with Snowflake’s default output columns (`seq, key, path, index, value, this`).
+- 🔁 **Projection rewrite**: Added `explode_projection_to_unnest_simple` to rewrite `UNNEST`/`EXPLODE` in the `SELECT` list into a proper `FROM TABLE(FLATTEN(...))` form for Snowflake validity.
+- 🧩 **Compat shims**: Provided `format_time_lambda` & `ts_or_ds_to_date_sql` helpers and exported underscore-prefixed helpers via `__all__` to match current `sqlglot` APIs.
+- 🧹 **Token/expr compatibility**: Replaced deprecated `ArrayJoin` usage with `ArrayToString` and removed unsupported `LIKE_ANY`/`ILIKE_ANY` tokens for current `sqlglot` versions.
+
+## 🔑 Key Code Changes
+- snowflake.py
+  - `TRANSFORMS`: added `exp.Explode: rename_func("FLATTEN")`; updated `exp.Select` to use `explode_projection_to_unnest_simple`.
+  - Added `unnest_sql` to emit `TABLE(FLATTEN(INPUT => ...)) AS _u(...)` (or `value FROM ...` when used in projection contexts).
+- snowflake_helpers.py
+  - Added `format_time_lambda`, `ts_or_ds_to_date_sql`, `explode_projection_to_unnest_simple`.
+  - Added `__all__` to export underscore-prefixed helpers for `from snowflake_helpers import *`.
+  - Ensured compatibility with current `sqlglot` (`ArrayToString`, no `LIKE_ANY` tokens).
+
+## ✅ Regression Tests
+- Added test_snowflake_unnest.py:
+  - ✅ `select unnest([1, 2, 3])` → `SELECT value FROM TABLE(FLATTEN(INPUT => [1, 2, 3])) AS _u(seq, key, path, index, value, this)`
+  - ✅ `select * from unnest([1, 2])` uses `TABLE(FLATTEN(...))`
+  - ✅ Aliasing preserved (`select unnest([1, 2]) as v`)
+
+## 🚀 One-Command Test Runner
+- Added run_tests (Python script) to install deps and run pytest.
+
+## 📄 README
+- Includes problem statement, environment setup, reproduction steps (pre-fix), how to run tests, and expected output.
+
+---
+
+## 🔬 Test Run Output (run_tests)
+```
+Defaulting to user installation because normal site-packages is not writeable
+Requirement already satisfied: sqlglot>=26.0.0 in c:\users\v-coralhuang\appdata\roaming\python\python311\site-packages (28.6.0)
+Requirement already satisfied: pytest>=7.0.0 in c:\users\v-coralhuang\appdata\roaming\python\python311\site-packages (9.0.2)
+Requirement already satisfied: colorama>=0.4 in c:\users\v-coralhuang\appdata\roaming\python\python311\site-packages (from pytest>=7.0.0) (0.4.6)
+Requirement already satisfied: iniconfig>=1.0.1 in c:\users\v-coralhuang\appdata\roaming\python\python311\site-packages (from pytest>=7.0.0) (2.3.0)
+Requirement already satisfied: packaging>=22 in c:\users\v-coralhuang\appdata\roaming\python\python311\site-packages (from pytest>=7.0.0) (25.0)
+Requirement already satisfied: pluggy<2,>=1.5 in c:\users\v-coralhuang\appdata\roaming\python\python311\site-packages (from pytest>=7.0.0) (1.6.0)
+Requirement already satisfied: pygments>=2.7.2 in c:\users\v-coralhuang\appdata\roaming\python\python311\site-packages (from pytest>=7.0.0) (2.19.2)
+================= test session starts =================
+platform win32 -- Python 3.11.9, pytest-9.0.2, pluggy-1.6.0
+rootdir: C:\Bug_Bash\26_01_28\1\goldeneye-secondary
+plugins: anyio-4.12.1, asyncio-1.3.0, cov-7.0.0, mock-3.15.1
+collected 3 items
+
+tests\test_snowflake_unnest.py ...               [100%]
+
+================== 3 passed in 0.12s ==================
+```
+
+---
+
+## 📁 Files Touched
+- snowflake.py ✅ Snowflake generator: `exp.Explode → FLATTEN`, `unnest_sql`, select preprocessing.
+- snowflake_helpers.py ✅ Compat helpers, simple explode-to-unnest rewrite, `__all__`.
+- test_snowflake_unnest.py ✅ Regression tests.
+- run_tests ✅ One-command runner.
+- README.md ✅ Documentation.
+
+💡 **Tip:** To verify manually:
+```python
+import sqlglot as sg, snowflake as sf
+print(sg.parse_one("select unnest([1,2,3])", read="duckdb").sql(dialect=sf.Snowflake))
+# -> SELECT value FROM TABLE(FLATTEN(INPUT => [1, 2, 3])) AS _u(seq, key, path, index, value, this)
+```
+
+If you need broader `POSEXPLODE`/outer explode semantics, we can extend the rewrite logic accordingly.
+
+Made changes.
