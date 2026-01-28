@@ -196,3 +196,28 @@ def _show_parser(*args: t.Any, **kwargs: t.Any) -> t.Callable[[Snowflake.Parser]
 
     return _parse
 
+
+def _unnest_to_flatten(self: Snowflake.Generator, expression: exp.Unnest) -> str:
+    """
+    Converts UNNEST expression to Snowflake's FLATTEN table function.
+    
+    UNNEST(array_expr) becomes TABLE(FLATTEN(INPUT => array_expr))
+    
+    This handles the basic case where UNNEST is used in a SELECT context.
+    For lateral joins and other complex contexts, sqlglot's internal 
+    machinery should handle the table function wrapping.
+    """
+    # Get the array expression to unnest
+    expressions = expression.expressions
+    
+    # For simplicity, handle single expression UNNEST
+    # (most common case from DuckDB)
+    if len(expressions) == 1:
+        array_expr = self.sql(expressions[0])
+        return f"TABLE(FLATTEN(INPUT => {array_expr}))"
+    
+    # If multiple expressions, we need to generate multiple FLATTEN calls
+    # This is a limitation but preserves basic functionality
+    flattens = [f"TABLE(FLATTEN(INPUT => {self.sql(expr)}))" for expr in expressions]
+    return ", ".join(flattens)
+
