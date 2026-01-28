@@ -7,20 +7,107 @@ from sqlglot.dialects.dialect import (
     Dialect,
     date_trunc_to_time,
     datestrtodate_sql,
-    format_time_lambda,
+    build_formatted_time,
     inline_array_sql,
     max_or_greatest,
     min_or_least,
     rename_func,
     timestamptrunc_sql,
     timestrtotime_sql,
-    ts_or_ds_to_date_sql,
     var_map_sql,
 )
 from sqlglot.expressions import Literal
 from sqlglot.helper import seq_get
 from sqlglot.parser import binary_range_parser
 from sqlglot.tokens import TokenType
+
+
+def ts_or_ds_to_date_sql(dialect: str) -> t.Callable[[t.Any, exp.Expression], str]:
+    # Minimal local replacement for older sqlglot helper.
+    # Snowflake supports TO_DATE(<timestamp_or_date_expr>).
+    def _to_date(self: t.Any, expression: exp.Expression) -> str:
+        return f"TO_DATE({self.sql(expression, 'this')})"
+
+    return _to_date
+
+
+def snowflake_rewrite_select_unnest_to_flatten(expression: exp.Expression) -> exp.Expression:
+    """Rewrite simple DuckDB UNNEST/EXPLODE projections into Snowflake FLATTEN.
+
+    Snowflake's `FLATTEN` is a table function, so constructs like:
+
+        SELECT UNNEST([1,2,3])
+
+    must be rewritten structurally into:
+
+        SELECT value FROM TABLE(FLATTEN(INPUT => [1,2,3]))
+
+    This rewrite is intentionally conservative to preserve validity.
+    """
+
+    if not isinstance(expression, exp.Select):
+        return expression
+
+    # sqlglot's Select stores FROM under `from_`.
+    from_clause = expression.args.get("from_") or expression.args.get("from")
+    if from_clause or expression.args.get("joins"):
+        return expression
+
+    projections = list(expression.expressions)
+    if len(projections) != 1:
+        return expression
+
+    projection = projections[0]
+    alias: t.Optional[str] = None
+
+    if isinstance(projection, exp.Alias):
+        alias = projection.alias
+        projection = projection.this
+
+    input_expr: t.Optional[exp.Expression] = None
+    if isinstance(projection, exp.Explode):
+        input_expr = projection.this
+    elif isinstance(projection, exp.Unnest):
+        unnest_expressions = list(projection.expressions)
+        if len(unnest_expressions) != 1:
+            return expression
+        input_expr = unnest_expressions[0]
+
+    if input_expr is None:
+        return expression
+
+    flatten_kw = exp.Kwarg(this=exp.Identifier(this="INPUT"), expression=input_expr.copy())
+    flatten_call = exp.Anonymous(this="FLATTEN", expressions=[flatten_kw])
+    table_call = exp.Anonymous(this="TABLE", expressions=[flatten_call])
+
+    value_column: exp.Expression = exp.Column(this=exp.Identifier(this="value"))
+    if alias:
+        value_column = exp.alias_(value_column, alias)
+
+    return exp.Select(
+        expressions=[value_column],
+        from_=exp.From(this=table_call),
+    )
+
+
+def snowflake_unnest_or_explode_to_flatten_table(self: t.Any, expression: exp.Expression) -> str:
+    """Generate Snowflake FLATTEN table-function syntax for UNNEST/EXPLODE.
+
+    This is used as a Generator.TRANSFORMS handler.
+    """
+
+    if isinstance(expression, exp.Explode):
+        input_expr = expression.this
+    elif isinstance(expression, exp.Unnest):
+        unnest_expressions = list(expression.expressions)
+        if len(unnest_expressions) != 1:
+            self.unsupported("UNNEST with multiple expressions is not supported in Snowflake")
+            return ""
+        input_expr = unnest_expressions[0]
+    else:
+        return self.function_fallback_sql(expression)
+
+    return f"TABLE(FLATTEN(INPUT => {self.sql(input_expr)}))"
 
 
 def _check_int(s: str) -> bool:
@@ -35,7 +122,7 @@ def _parse_to_timestamp(args: t.List) -> t.Union[exp.StrToTime, exp.UnixToTime]:
         first_arg, second_arg = args
         if second_arg.is_string:
             # case: <string_expr> [ , <format> ]
-            return format_time_lambda(exp.StrToTime, "snowflake")(args)
+            return build_formatted_time(exp.StrToTime, "snowflake")(args)
 
         # case: <numeric_expr> [ , <scale> ]
         if second_arg.name not in ["0", "3", "9"]:
@@ -59,7 +146,7 @@ def _parse_to_timestamp(args: t.List) -> t.Union[exp.StrToTime, exp.UnixToTime]:
     first_arg = seq_get(args, 0)
     if not isinstance(simplify_literals(first_arg, root=True), Literal):
         # case: <variant_expr>
-        return format_time_lambda(exp.StrToTime, "snowflake", default=True)(args)
+        return build_formatted_time(exp.StrToTime, "snowflake", default=True)(args)
 
     if first_arg.is_string:
         if _check_int(first_arg.this):
@@ -67,7 +154,7 @@ def _parse_to_timestamp(args: t.List) -> t.Union[exp.StrToTime, exp.UnixToTime]:
             return exp.UnixToTime.from_arg_list(args)
 
         # case: <date_expr>
-        return format_time_lambda(exp.StrToTime, "snowflake", default=True)(args)
+        return build_formatted_time(exp.StrToTime, "snowflake", default=True)(args)
 
     # case: <numeric_expr>
     return exp.UnixToTime.from_arg_list(args)
