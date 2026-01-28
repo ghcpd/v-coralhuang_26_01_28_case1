@@ -1,9 +1,42 @@
 from __future__ import annotations
 
-import typing as t
+from snowflake_helpers import (
+    snowflake_rewrite_select_unnest_to_flatten,
+    snowflake_unnest_or_explode_to_flatten_table,
+)
 
-from snowflake_helpers import *
+from sqlglot import exp
+from sqlglot.dialects.dialect import Dialect
+from sqlglot.dialects.snowflake import Snowflake as _Snowflake
 
+
+class Snowflake(_Snowflake):
+    """Snowflake dialect wrapper with UNNEST/EXPLODE -> FLATTEN handling."""
+
+    class Generator(_Snowflake.Generator):
+        TRANSFORMS = {
+            **_Snowflake.Generator.TRANSFORMS,
+            exp.Explode: snowflake_unnest_or_explode_to_flatten_table,
+            exp.Unnest: snowflake_unnest_or_explode_to_flatten_table,
+        }
+
+        def select_sql(self, expression: exp.Select) -> str:
+            expression = snowflake_rewrite_select_unnest_to_flatten(expression)
+            return super().select_sql(expression)
+
+
+# Ensure users/tests can target this dialect via dialect="snowflake".
+Dialect._classes["snowflake"] = Snowflake
+
+
+# ---------------------------------------------------------------------------
+# Legacy (inert) snapshot
+# ---------------------------------------------------------------------------
+# The remainder of this file used to contain a full Snowflake dialect snapshot
+# from an older sqlglot version. It is preserved only as a non-executed string
+# for historical reference.
+
+LEGACY_SQLGLOT_SNOWFLAKE = r"""
 
 class Snowflake(Dialect):
     # https://docs.snowflake.com/en/sql-reference/identifiers-syntax
@@ -215,7 +248,9 @@ class Snowflake(Dialect):
             exp.Min: min_or_least,
             exp.PartitionedByProperty: lambda self, e: f"PARTITION BY {self.sql(e, 'this')}",
             exp.RegexpILike: _regexpilike_sql,
-            exp.Select: transforms.preprocess([transforms.eliminate_distinct_on]),
+            exp.Select: transforms.preprocess(
+                [transforms.eliminate_distinct_on, snowflake_rewrite_select_unnest_to_flatten]
+            ),
             exp.StarMap: rename_func("OBJECT_CONSTRUCT"),
             exp.StartsWith: rename_func("STARTSWITH"),
             exp.StrPosition: lambda self, e: self.func(
@@ -237,6 +272,14 @@ class Snowflake(Dialect):
             exp.Trim: lambda self, e: self.func("TRIM", e.this, e.expression),
             exp.TsOrDsToDate: ts_or_ds_to_date_sql("snowflake"),
             exp.UnixToTime: _unix_to_time_sql,
+            # DuckDB UNNEST can parse into EXPLODE() (set-returning) which is not valid Snowflake.
+            # When UNNEST/EXPLODE remains in a table context, emit Snowflake's FLATTEN table function.
+            exp.Explode: lambda self, e: f"TABLE(FLATTEN(INPUT => {self.sql(e, 'this')}))",
+            exp.Unnest: lambda self, e: (
+                f"TABLE(FLATTEN(INPUT => {self.sql(seq_get(e.expressions, 0))}))"
+                if len(e.expressions) == 1
+                else self.unsupported("UNNEST with multiple expressions is not supported in Snowflake")
+            ),
             exp.VarMap: lambda self, e: var_map_sql(self, e, "OBJECT_CONSTRUCT"),
             exp.WeekOfYear: rename_func("WEEKOFYEAR"),
         }
@@ -312,3 +355,5 @@ class Snowflake(Dialect):
             increment = expression.args.get("increment")
             increment = f" INCREMENT {increment}" if increment else ""
             return f"AUTOINCREMENT{start}{increment}"
+
+"""
