@@ -237,6 +237,7 @@ class Snowflake(Dialect):
             exp.Trim: lambda self, e: self.func("TRIM", e.this, e.expression),
             exp.TsOrDsToDate: ts_or_ds_to_date_sql("snowflake"),
             exp.UnixToTime: _unix_to_time_sql,
+            exp.Unnest: _unnest_to_flatten_sql,
             exp.VarMap: lambda self, e: var_map_sql(self, e, "OBJECT_CONSTRUCT"),
             exp.WeekOfYear: rename_func("WEEKOFYEAR"),
         }
@@ -312,3 +313,12 @@ class Snowflake(Dialect):
             increment = expression.args.get("increment")
             increment = f" INCREMENT {increment}" if increment else ""
             return f"AUTOINCREMENT{start}{increment}"
+
+        def select_sql(self, expression: exp.Select) -> str:
+            # Minimal rewrite to support projection-context UNNEST, e.g., DuckDB-style
+            # `SELECT UNNEST([1,2,3])`, which Snowflake requires to be expressed as a
+            # table function via FLATTEN.
+            rewritten = _rewrite_select_unnest_for_snowflake(expression, self)
+            if rewritten:
+                return rewritten
+            return super().select_sql(expression)

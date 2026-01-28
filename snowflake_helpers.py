@@ -196,3 +196,91 @@ def _show_parser(*args: t.Any, **kwargs: t.Any) -> t.Callable[[Snowflake.Parser]
 
     return _parse
 
+
+def _get_unnest_args(expression: exp.Unnest) -> t.List[exp.Expression]:
+    """
+    Extract arguments passed to UNNEST. sqlglot's `exp.Unnest` may store arguments
+    in either `expressions` (var-args) or `this` (single-arg) depending on origin dialect.
+    """
+    args: t.List[exp.Expression] = []
+
+    # Var-arg style (preferred)
+    try:
+        if expression.expressions:
+            args = list(expression.expressions)
+    except AttributeError:
+        args = []
+
+    # Single-arg style fallback
+    if not args:
+        this_expr = expression.args.get("this")
+        if this_expr is not None:
+            args = [this_expr]
+
+    return args
+
+
+def _unnest_to_flatten_sql(self: "Snowflake.Generator", expression: exp.Unnest) -> str:
+    """
+    Render sqlglot's UNNEST into Snowflake-compatible FLATTEN table function usage.
+
+    By default this returns `TABLE(FLATTEN(INPUT => <expr>))`, which is valid in
+    FROM/JOIN contexts. Projection-context rewrites are handled at the Select level.
+    """
+    args = _get_unnest_args(expression)
+    if not args:
+        raise ValueError("UNNEST requires at least one expression for Snowflake FLATTEN")
+
+    if len(args) > 1:
+        # Snowflake's FLATTEN accepts a single variant/array. Multi-arg UNNEST
+        # (e.g., UNNEST(a, b)) isn't supported in this minimal fix; documented in README.
+        raise NotImplementedError("Snowflake FLATTEN generator currently supports single-arg UNNEST only")
+
+    input_sql = self.sql(args[0])
+    return f"TABLE(FLATTEN(INPUT => {input_sql}))"
+
+
+def _rewrite_select_unnest_for_snowflake(
+    expression: exp.Select, gen: "Snowflake.Generator"
+) -> t.Optional[str]:
+    """
+    Minimal rewrite to support `SELECT UNNEST([1,2,3])`-style projections by
+    converting them to a FROM-based FLATTEN form Snowflake accepts.
+
+    Supported pattern: no FROM clause, single UNNEST projection, optional alias.
+    """
+    projections = expression.expressions or []
+    if not projections:
+        return None
+
+    unnests_info: t.List[t.Tuple[exp.Expression, exp.Unnest, t.Optional[exp.Expression]]] = []
+
+    for proj in projections:
+        alias_expr: t.Optional[exp.Expression] = None
+        target_expr = proj
+        if isinstance(proj, exp.Alias):
+            alias_expr = proj.alias
+            target_expr = proj.this
+
+        if isinstance(target_expr, exp.Unnest):
+            unnests_info.append((proj, target_expr, alias_expr))
+
+    # Minimal supported case: one UNNEST projection, no FROM clause
+    if expression.args.get("from") is None and len(unnests_info) == 1 and len(projections) == 1:
+        _, unnest_expr, alias_expr = unnests_info[0]
+        args = _get_unnest_args(unnest_expr)
+        if not args:
+            return None
+
+        flatten_sql = f"TABLE(FLATTEN(INPUT => {gen.sql(args[0])}))"
+        value_sql = "VALUE"
+        if alias_expr is not None:
+            select_list = f"{value_sql} AS {gen.sql(alias_expr)}"
+        else:
+            select_list = value_sql
+
+        return f"SELECT {select_list} FROM {flatten_sql}"
+
+    # For other contexts, let the normal generator flow handle FROM/JOIN UNNEST
+    return None
+
