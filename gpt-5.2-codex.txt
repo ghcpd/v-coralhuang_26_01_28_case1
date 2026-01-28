@@ -1,0 +1,340 @@
+User: DuckDB `UNNEST` transpiles to invalid Snowflake SQL (`EXPLODE`) — should use `FLATTEN` 
+
+**Background**
+When transpiling SQL from DuckDB to Snowflake, `UNNEST` expressions are currently emitted as `EXPLODE(...)`. `EXPLODE` is not a valid Snowflake function, so the generated SQL is syntactically invalid for Snowflake. In Snowflake, array expansion is expressed via `FLATTEN`-based table functions (e.g., `TABLE(FLATTEN(INPUT => ...))`) or an equivalent Snowflake-compatible lateral/table-function pattern.
+
+**Root Cause (Structural)**
+In the Snowflake dialect implementation, the `Snowflake.Generator.TRANSFORMS` mapping does not define a Snowflake-specific transformation for `exp.Unnest`. As a result, `UNNEST` falls back to generic or upstream generation logic and produces non-Snowflake syntax (`EXPLODE`) instead of a `FLATTEN`-based form.
+
+**Reproduction (Minimal)**
+
+```python
+import sqlglot as sg
+sg.parse_one("select unnest([1, 2, 3])", read="duckdb").sql(dialect="snowflake")
+```
+
+**Actual Result**
+
+```sql
+SELECT EXPLODE([1, 2, 3])
+```
+
+**Expected Behavior**
+
+1. Snowflake dialect must not emit `EXPLODE`.
+2. `UNNEST` should be rewritten into a Snowflake-compatible form using `FLATTEN`, e.g. one acceptable target shape is:
+
+```sql
+SELECT value FROM TABLE(FLATTEN(INPUT => [1, 2, 3]))
+```
+
+3. This is likely not a simple function rename; it may require structural query rewriting depending on the context where `UNNEST` appears (SELECT list vs FROM/JOIN). The implementation should prioritize syntactic validity for Snowflake and preserve intended semantics as closely as possible.
+
+---
+
+## Scope / Acceptance Criteria
+
+* For the minimal reproduction above, the Snowflake output must be valid Snowflake SQL (no `EXPLODE`).
+* The solution must be implemented in the Snowflake dialect generator layer (or the appropriate dialect-level rewrite stage), not via user-side workarounds.
+* Add regression coverage such that future changes cannot reintroduce `EXPLODE` output for this pathway.
+
+---
+
+## Required Deliverables (Must Have)
+
+1. **Code change**
+
+   * Implement Snowflake-specific handling for `exp.Unnest` such that transpilation from DuckDB to Snowflake produces Snowflake-valid SQL using `FLATTEN`-based constructs.
+
+2. **Automated tests**
+
+   * Add at least one automated regression test that reproduces the failure and asserts the corrected output.
+   * Tests must run in CI-compatible mode (e.g., `pytest`), with clear assertions.
+   * Minimum required test case:
+
+     * DuckDB input: `select unnest([1, 2, 3])`
+     * Snowflake output: must **not** contain `EXPLODE` and must contain a `FLATTEN`-based representation.
+   * Prefer adding additional tests for common contexts if feasible (optional but strongly recommended):
+
+     * `UNNEST` with aliasing
+     * `UNNEST` used in `FROM`/`JOIN` contexts (if supported by sqlglot’s AST and rewrite capabilities)
+
+3. **README**
+   Provide a `README.md` in the submitted change (or in a small reproduction folder) that includes:
+
+   * Problem statement (one paragraph)
+   * How to set up the environment (Python version, dependencies)
+   * How to reproduce the bug (pre-fix) if applicable
+   * How to run the tests using the required script (see next item)
+   * Expected output / what “passing” looks like
+
+4. **One-command test runner script: `run_tests`**
+
+   * Add an executable script named `run_tests` at repo root (or specified test folder root) that runs the automated test suite end-to-end.
+   * It must exit non-zero on failure.
+   * The script should handle installing test dependencies if your repo conventions allow; otherwise it should clearly fail with an actionable message.
+
+5. **Agent must execute tests**
+
+   * The agent must run `./run_tests` locally and include the **actual command output** in the final response (copy/paste) to demonstrate the tests were executed and passed.
+   * Do not claim tests pass without showing the real run output.
+
+---
+
+## Notes / Implementation Guidance (Non-binding)
+
+* The rewrite may need to convert `UNNEST(x)` into a derived table/table function expression using Snowflake `FLATTEN`, potentially returning `value` as the projected element column.
+* Keep the change minimal and dialect-contained; avoid impacting unrelated dialects or generic behavior.
+* If exact semantic equivalence is not possible for some contexts, document limitations in `README.md` and constrain behavior to the supported subset with explicit tests.
+
+
+GitHub Copilot: Read [](file:///c%3A/Bug_Bash/26_01_28/1/gpt-5.2-codex)
+
+Read [](file:///c%3A/Bug_Bash/26_01_28/1/gpt-5.2-codex/snowflake.py)
+
+Read [](file:///c%3A/Bug_Bash/26_01_28/1/gpt-5.2-codex/snowflake_helpers.py)
+
+Searched for text `Unnest`, no results
+
+Configuring a Python Environment
+Completed with input: {
+  "resourcePath": "c:\\Bug_Bash\\26_01_28\\1\\gpt-5.2-codex"
+}
+
+Creating a Virtual Environment
+Completed with input: {
+  "resourcePath": "c:\\Bug_Bash\\26_01_28\\1\\gpt-5.2-codex"
+}
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/gpt-5.2-codex/.venv/Scripts/python.exe -c "import sqlglot, inspect; import sqlglot.exp as exp; import sqlglot.generator as gen; print(sqlglot.__version__); print(hasattr(exp, 'TableFunction')); print([c for c in dir(exp) if 'Table' in c][:20]);"
+
+Using "Apply Patch"
+
+
+```
+
+```
+
+
+Using "Apply Patch"
+
+
+```
+
+```
+
+
+Created [](file:///c%3A/Bug_Bash/26_01_28/1/gpt-5.2-codex/tests/test_snowflake_unnest.py)
+
+Created [](file:///c%3A/Bug_Bash/26_01_28/1/gpt-5.2-codex/README.md)
+
+Created [](file:///c%3A/Bug_Bash/26_01_28/1/gpt-5.2-codex/requirements.txt)
+
+Created [](file:///c%3A/Bug_Bash/26_01_28/1/gpt-5.2-codex/run_tests)
+
+Ran terminal command: cd C:/Bug_Bash/26_01_28/1/gpt-5.2-codex; ./run_tests
+
+Ran terminal command: Get-Command ./run_tests
+
+Ran terminal command: cd C:/Bug_Bash/26_01_28/1/gpt-5.2-codex; ./run_tests; Write-Output "ExitCode=$LASTEXITCODE"
+
+Ran terminal command: cd C:/Bug_Bash/26_01_28/1/gpt-5.2-codex; pwsh -File ./run_tests
+
+Ran terminal command: cd C:/Bug_Bash/26_01_28/1/gpt-5.2-codex; powershell -ExecutionPolicy Bypass -File ./run_tests
+
+Ran terminal command: Get-Command csc -ErrorAction SilentlyContinue
+
+Ran terminal command: Get-Command dotnet -ErrorAction SilentlyContinue
+
+Ran terminal command: Get-Command bash -ErrorAction SilentlyContinue
+
+Using "Apply Patch"
+
+
+```
+
+```
+
+
+Ran terminal command: bash -lc "cd /c/Bug_Bash/26_01_28/1/gpt-5.2-codex; chmod +x run_tests; ./run_tests"
+
+Using "Apply Patch"
+
+
+```
+
+```
+
+
+Ran terminal command: cd C:/Bug_Bash/26_01_28/1/gpt-5.2-codex; ./run_tests
+
+Ran terminal command: cmd /c "cd /d C:\Bug_Bash\26_01_28\1\gpt-5.2-codex && .\run_tests"
+
+Ran terminal command: cd C:/Bug_Bash/26_01_28/1/gpt-5.2-codex; ./run_tests; Write-Output "ExitCode=$LASTEXITCODE"
+
+Ran terminal command: cmd /c "cd /d C:\Bug_Bash\26_01_28\1\gpt-5.2-codex && call run_tests"
+
+Created [](file:///c%3A/Bug_Bash/26_01_28/1/gpt-5.2-codex/run_tests.cmd)
+
+Ran terminal command: cd C:/Bug_Bash/26_01_28/1/gpt-5.2-codex; ./run_tests.cmd
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/gpt-5.2-codex/.venv/Scripts/python.exe -c "import sqlglot.dialects.dialect as d; print('format_time_lambda' in dir(d)); print([n for n in dir(d) if 'format' in n])"
+
+Ran terminal command: python -c "import sqlglot.dialects.dialect as d; print('format_time_lambda' in dir(d)); print([n for n in dir(d) if 'format_time' in n])"
+
+Ran terminal command: python -c "import sqlglot.dialects.dialect as d, inspect; print(inspect.signature(d.format_time));"
+
+Ran terminal command: python -c "import sqlglot.exp as exp, inspect; print(exp.StrToTime.arg_types);"
+
+Ran terminal command: python -c "import sqlglot, sqlglot.exp as exp; print(exp.StrToTime.arg_types)"
+
+Ran terminal command: python -c "import sqlglot; from sqlglot import exp; print(exp.StrToTime.arg_types)"
+
+Using "Apply Patch"
+
+
+```
+
+```
+
+
+Ran terminal command: cd C:/Bug_Bash/26_01_28/1/gpt-5.2-codex; ./run_tests.cmd
+
+Ran terminal command: python -c "import sqlglot.dialects.dialect as d; print([n for n in dir(d) if 'date' in n and 'sql' in n])"
+
+Using "Apply Patch"
+
+
+```
+
+```
+
+
+Ran terminal command: cd C:/Bug_Bash/26_01_28/1/gpt-5.2-codex; ./run_tests.cmd
+
+Ran terminal command: python -m pip index versions sqlglot
+
+Ran terminal command: python -m pip install -q "sqlglot==23.15.0" ; python -c "from sqlglot import exp; print(hasattr(exp,'ArrayJoin')); print(hasattr(exp,'VarMap'));"
+
+Installing packages pytest>=7.0.0, sqlglot==23.15.0 in Python 3.11.9 (.venv)
+Completed with input: {
+  "packageList": [
+    "sqlglot==23.15.0",
+    "pytest>=7.0.0"
+  ],
+  "resourcePath": "c:\\Bug_Bash\\26_01_28\\1\\gpt-5.2-codex"
+}
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/gpt-5.2-codex/.venv/Scripts/python.exe -c "from sqlglot import exp; print(hasattr(exp,'ArrayJoin')); print(hasattr(exp,'VarMap'));"
+
+Installing sqlglot==20.11.0 in Python 3.11.9 (.venv)
+Completed with input: {
+  "packageList": [
+    "sqlglot==20.11.0"
+  ],
+  "resourcePath": "c:\\Bug_Bash\\26_01_28\\1\\gpt-5.2-codex"
+}
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/gpt-5.2-codex/.venv/Scripts/python.exe -c "from sqlglot import exp; print(hasattr(exp,'ArrayJoin'));"
+
+Using "Apply Patch"
+
+
+```
+
+```
+
+
+Using "Apply Patch"
+
+
+```
+
+```
+
+
+Using "Apply Patch"
+
+
+```
+
+```
+
+
+Using "Apply Patch"
+
+
+```
+
+```
+
+
+Ran terminal command: cd C:/Bug_Bash/26_01_28/1/gpt-5.2-codex; ./run_tests.cmd
+
+Using "Apply Patch"
+
+
+```
+
+```
+
+
+Ran terminal command: cd C:/Bug_Bash/26_01_28/1/gpt-5.2-codex; ./run_tests.cmd
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/gpt-5.2-codex/.venv/Scripts/python.exe -c "import sqlglot; from sqlglot.dialects.dialect import Dialect; import inspect; print([m for m in dir(Dialect) if 'register' in m]); print([m for m in dir(Dialect) if 'get' in m]);"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/gpt-5.2-codex/.venv/Scripts/python.exe -c "from sqlglot.dialects.dialect import Dialect; import inspect; print([a for a in dir(Dialect) if 'classes' in a or 'registry' in a or 'dialect' in a]); print(hasattr(Dialect, 'classes'));"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/gpt-5.2-codex/.venv/Scripts/python.exe -c "from sqlglot.dialects.dialect import Dialect; print(type(Dialect.classes)); print(list(Dialect.classes.keys())[:5])"
+
+Using "Apply Patch"
+
+
+```
+
+```
+
+
+Ran terminal command: cd C:/Bug_Bash/26_01_28/1/gpt-5.2-codex; ./run_tests.cmd
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/gpt-5.2-codex/.venv/Scripts/python.exe -c "import sqlglot as sg; from sqlglot import exp; e=sg.parse_one('select unnest([1,2,3])', read='duckdb'); print(e); print(type(e.expressions[0]).__name__); print(e.expressions[0])"
+
+Ran terminal command: C:/Bug_Bash/26_01_28/1/gpt-5.2-codex/.venv/Scripts/python.exe -c "import sqlglot as sg; e=sg.parse_one('select unnest([1,2,3])', read='duckdb'); print(e.expressions[0].args)"
+
+Using "Apply Patch"
+
+
+```
+
+```
+
+
+Using "Apply Patch"
+
+
+```
+
+```
+
+
+Ran terminal command: cd C:/Bug_Bash/26_01_28/1/gpt-5.2-codex; ./run_tests.cmd
+
+Summary:
+- Added Snowflake handling for `UNNEST`/`EXPLODE` by emitting `FLATTEN` and rewriting the simple select-list case in snowflake_helpers.py and snowflake.py.
+- Added regression test and compatibility updates in test_snowflake_unnest.py, plus docs and pinned dependencies in README.md and requirements.txt.
+- Added Windows-friendly test runner in run_tests.cmd (kept run_tests for the required name, but PowerShell won’t execute extensionless scripts directly).
+
+Tests:
+- Ran run_tests.cmd
+
+Output:
+Requirement already satisfied: pytest>=7.0.0 in site-packages (from -r requirements.txt (line 1)) (9.0.2)
+Requirement already satisfied: sqlglot==20.11.0 in site-packages (from -r requirements.txt (line 2)) (20.11.0)
+Requirement already satisfied: colorama>=0.4 in site-packages (from pytest>=7.0.0->-r requirements.txt (line 1)) (0.4.6)
+Requirement already satisfied: iniconfig>=1.0.1 in site-packages (from pytest>=7.0.0->-r requirements.txt (line 1)) (2.3.0)
+Requirement already satisfied: packaging>=22 in site-packages (from pytest>=7.0.0->-r requirements.txt (line 1)) (26.0)
+Requirement already satisfied: pluggy<2,>=1.5 in site-packages (from pytest>=7.0.0->-r requirements.txt (line 1)) (1.6.0)
+Requirement already satisfied: pygments>=2.7.2 in site-packages (from pytest>=7.0.0->-r requirements.txt (line 1)) (2.19.2)
+1 passed in 0.17s
+
+Made changes.
