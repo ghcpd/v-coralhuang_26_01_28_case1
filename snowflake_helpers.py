@@ -7,20 +7,46 @@ from sqlglot.dialects.dialect import (
     Dialect,
     date_trunc_to_time,
     datestrtodate_sql,
-    format_time_lambda,
     inline_array_sql,
     max_or_greatest,
     min_or_least,
     rename_func,
     timestamptrunc_sql,
     timestrtotime_sql,
-    ts_or_ds_to_date_sql,
     var_map_sql,
 )
 from sqlglot.expressions import Literal
 from sqlglot.helper import seq_get
 from sqlglot.parser import binary_range_parser
 from sqlglot.tokens import TokenType
+
+try:
+    from sqlglot.dialects.dialect import format_time_lambda
+except ImportError:
+
+    def format_time_lambda(
+        expression_type: t.Type[exp.Expression],
+        dialect: str,
+        default: bool = False,
+    ) -> t.Callable[[t.List], exp.Expression]:
+        def _parse(args: t.List) -> exp.Expression:
+            this = seq_get(args, 0)
+            fmt = seq_get(args, 1)
+            if fmt is None and default:
+                fmt = exp.Literal.string("YYYY-MM-DD HH24:MI:SS")
+            return expression_type(this=this, format=fmt)
+
+        return _parse
+
+try:
+    from sqlglot.dialects.dialect import ts_or_ds_to_date_sql
+except ImportError:
+
+    def ts_or_ds_to_date_sql(dialect: str) -> t.Callable[[t.Any, exp.Expression], str]:
+        def _sql(self: "Snowflake.Generator", expression: exp.Expression) -> str:
+            return f"CAST({self.sql(expression, 'this')} AS DATE)"
+
+        return _sql
 
 
 def _check_int(s: str) -> bool:
@@ -190,9 +216,42 @@ def _parse_regexp_replace(args: t.List) -> exp.RegexpReplace:
     return regexp_replace
 
 
+def _unnest_arg(expression: exp.Expression) -> t.Optional[exp.Expression]:
+    expressions = getattr(expression, "expressions", None) or []
+    if expressions:
+        return expressions[0]
+
+    return getattr(expression, "this", None) or getattr(expression, "expression", None)
+
+
+def _unnest_to_flatten_sql(self: "Snowflake.Generator", expression: exp.Unnest) -> str:
+    arg = _unnest_arg(expression)
+    arg_sql = self.sql(arg) if arg is not None else "NULL"
+    return f"TABLE(FLATTEN(INPUT => {arg_sql}))"
+
+
+def _snowflake_select_sql(self: "Snowflake.Generator", expression: exp.Select) -> str:
+    expression = transforms.eliminate_distinct_on(expression)
+
+    select_expressions = expression.expressions
+    if (
+        not expression.args.get("from")
+        and len(select_expressions) == 1
+        and isinstance(select_expressions[0], (exp.Unnest, exp.Explode))
+    ):
+        unnest_arg = _unnest_arg(select_expressions[0])
+        unnest_arg_sql = self.sql(unnest_arg) if unnest_arg is not None else "NULL"
+        return f"SELECT value FROM TABLE(FLATTEN(INPUT => {unnest_arg_sql}))"
+
+    return self.select_sql(expression)
+
+
 def _show_parser(*args: t.Any, **kwargs: t.Any) -> t.Callable[[Snowflake.Parser], exp.Show]:
     def _parse(self: Snowflake.Parser) -> exp.Show:
         return self._parse_show_snowflake(*args, **kwargs)
 
     return _parse
+
+
+__all__ = [name for name in globals() if not name.startswith("__")]
 
