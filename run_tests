@@ -1,0 +1,29 @@
+#!/usr/bin/env python3
+import subprocess
+import sys
+from pathlib import Path
+
+REQS = [
+    "sqlglot>=26.0.0",
+    "pytest>=7.0.0",
+]
+
+ROOT = Path(__file__).parent
+
+
+def main() -> int:
+    try:
+        subprocess.check_call([sys.executable, "-m", "pip", "install", *REQS])
+    except subprocess.CalledProcessError as e:
+        print(f"[run_tests] Failed installing dependencies: {e}", file=sys.stderr)
+        return e.returncode
+
+    try:
+        return subprocess.call([sys.executable, "-m", "pytest", str(ROOT / "tests")])
+    except FileNotFoundError:
+        print("[run_tests] pytest not found even after install. Please ensure dependencies are installed.", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
